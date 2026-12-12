@@ -1,0 +1,22 @@
+{
+  "name": "caldwell-notes",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview --host 0.0.0.0 --port 4173",
+    "test": "node --test tests/formatter.test.mjs",
+    "e2e": "node tests/e2e.mjs"
+  },
+  "dependencies": {
+    "@huggingface/transformers": "^3.8.1",
+    "benz-amr-recorder": "^1.1.5"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.66.0",
+    "sharp": "^0.35.6",
+    "vite": "^6.4.6"
+  }
+}

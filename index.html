@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Caldwell Notes</title>
+  <meta name="description" content="Caldwell Notes: private, on-device call transcription and service notes for refrigeration/HVAC field work." />
+  <meta name="theme-color" content="#0f172a" />
+  <meta name="color-scheme" content="dark" />
+  <meta name="referrer" content="no-referrer" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" href="./icons/icon.svg" type="image/svg+xml" />
+  <link rel="icon" href="./icons/favicon-32.png" sizes="32x32" type="image/png" />
+  <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="Caldwell" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <script type="module" crossorigin src="./assets/index-D1oRxCOi.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-B4ufTzYB.css">
+</head>
+<body>
+  <header class="top">
+    <img src="./icons/icon.svg" alt="" class="logo" width="40" height="40" />
+    <div class="brand">
+      <h1>Caldwell Notes</h1>
+      <p class="sub">Private on-device call notes</p>
+    </div>
+  </header>
+  <div class="pills" id="pills">
+    <span class="pill" id="pill-offline" title="Service worker / offline status">App: checking…</span>
+    <span class="pill" id="pill-model" title="Whisper model cache">Model: checking…</span>
+    <span class="pill" id="pill-engine" title="Compute engine">Engine: –</span>
+  </div>
+
+  <main>
+    <nav class="tabs" role="tablist">
+      <button role="tab" class="tab active" data-tab="upload" id="tab-upload">Upload</button>
+      <button role="tab" class="tab" data-tab="record" id="tab-record">Record</button>
+      <button role="tab" class="tab" data-tab="paste" id="tab-paste">Paste</button>
+    </nav>
+
+    <section class="card panel" data-panel="upload">
+      <label class="drop" id="drop">
+        <input type="file" id="file" accept="audio/*,.m4a,.mp3,.wav,.ogg,.oga,.opus,.webm,.aac,.flac,.amr,.3gp,.mp4" hidden />
+        <span class="drop-icon" aria-hidden="true">⬆</span>
+        <span class="drop-title">Tap to pick a call recording</span>
+        <span class="drop-hint">or drag it here · m4a, mp3, wav, ogg, webm, aac, flac, amr</span>
+      </label>
+      <p class="filename" id="filename"></p>
+    </section>
+
+    <section class="card panel hidden" data-panel="record">
+      <div class="rec">
+        <div class="rec-timer" id="rec-timer">0:00</div>
+        <div class="rec-buttons">
+          <button class="btn big rec-btn" id="rec-start">● Record</button>
+          <button class="btn big hidden" id="rec-stop">■ Stop &amp; transcribe</button>
+          <button class="btn ghost hidden" id="rec-cancel">Cancel</button>
+        </div>
+        <p class="hint">Quick voice recap or speakerphone call. Audio stays on this phone.</p>
+      </div>
+    </section>
+
+    <section class="card panel hidden" data-panel="paste">
+      <label class="lbl" for="paste-text">Paste a transcript</label>
+      <textarea id="paste-text" rows="7" placeholder="Caller: Hi, this is …&#10;Carson: …"></textarea>
+      <button class="btn primary wide" id="paste-go">Format note</button>
+    </section>
+
+    <section class="card">
+      <div class="row2">
+        <div>
+          <label class="lbl" for="provided-phone">Provided phone number (optional)</label>
+          <input id="provided-phone" type="tel" inputmode="tel" autocomplete="off" placeholder="e.g. 831-555-0142" />
+        </div>
+        <div>
+          <label class="lbl" for="call-date">Call date</label>
+          <input id="call-date" type="date" />
+        </div>
+      </div>
+      <details class="settings" id="settings">
+        <summary>Transcription settings</summary>
+        <label class="lbl" for="model">Whisper model (downloads once, then offline)</label>
+        <select id="model">
+          <option value="onnx-community/whisper-tiny">Tiny: fastest, ~120 MB (weaker accuracy &amp; translation)</option>
+          <option value="onnx-community/whisper-base" selected>Base: balanced, ~205 MB (recommended)</option>
+          <option value="onnx-community/whisper-small">Small: best for non-English, ~410 MB (slow on phone)</option>
+        </select>
+        <label class="lbl" for="mode">Language</label>
+        <select id="mode">
+          <option value="auto" selected>Auto-detect → English</option>
+          <option value="en">English only (faster)</option>
+        </select>
+        <label class="lbl" for="engine">Engine</label>
+        <select id="engine">
+          <option value="auto" selected>Auto (WebGPU if available, else CPU)</option>
+          <option value="wasm">CPU only (WASM, most compatible)</option>
+        </select>
+        <button class="btn ghost wide" id="preload">Download / check model now</button>
+      </details>
+    </section>
+
+    <section class="card hidden" id="status-card" aria-live="polite">
+      <div class="status-line"><span class="spinner" id="spinner"></span><span id="status-text">Idle</span></div>
+      <div class="bar"><div class="bar-fill" id="bar"></div></div>
+      <p class="meta" id="status-meta"></p>
+      <p class="partial" id="partial"></p>
+    </section>
+
+    <section class="card hidden" id="error-card" role="alert"><p id="error-text"></p></section>
+
+    <section class="card hidden" id="result-card">
+      <div class="result-head">
+        <h2>Service note</h2>
+        <span class="meta" id="result-meta"></span>
+      </div>
+      <div class="fields">
+        <label class="lbl" for="f-business">Business</label><input id="f-business" />
+        <label class="lbl" for="f-primary">Primary contact</label><input id="f-primary" />
+        <label class="lbl" for="f-number">Number</label><input id="f-number" type="text" inputmode="tel" />
+        <div class="lbl-row"><span class="lbl">Additional contacts</span><button class="btn tiny" id="add-contact">+ Add</button></div>
+        <div id="contacts"></div>
+        <label class="lbl" for="f-issue">Issue</label><textarea id="f-issue" rows="2"></textarea>
+        <label class="lbl" for="f-timing">Timing</label><textarea id="f-timing" rows="2"></textarea>
+        <label class="lbl" for="f-notes">Notes</label><textarea id="f-notes" rows="3"></textarea>
+        <details class="tx">
+          <summary>Full transcript (English) · editable</summary>
+          <textarea id="f-transcript" rows="8"></textarea>
+          <button class="btn ghost wide" id="reextract">Re-run extraction from transcript</button>
+        </details>
+      </div>
+      <div class="actions">
+        <button class="btn primary" id="copy-md">Copy Markdown</button>
+        <button class="btn" id="copy-txt">Copy Plain Text</button>
+        <button class="btn" id="share">Share</button>
+        <button class="btn" id="save">Save</button>
+      </div>
+      <details class="md-out" open>
+        <summary>Markdown output</summary>
+        <pre id="md"></pre>
+      </details>
+    </section>
+
+    <section class="card" id="saved-card">
+      <div class="result-head"><h2>Saved notes</h2><span class="meta" id="saved-count"></span></div>
+      <ul class="saved" id="saved"></ul>
+    </section>
+
+    <footer class="foot">Audio never leaves this device. Whisper runs in your browser.</footer>
+  </main>
+  <div class="toast hidden" id="toast"></div>
+</body>
+</html>

@@ -1,0 +1,6 @@
+node_modules/
+*.m4a
+*.amr
+*.mp3
+*.wav
+*.ogg
