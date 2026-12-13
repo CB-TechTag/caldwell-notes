@@ -24,7 +24,7 @@ const CITIES = ['Hollister', 'Salinas', 'San Jose', 'Santa Cruz', 'Gilroy', 'Mon
 const EQUIPMENT = ['walk-in cooler', 'walk-in freezer', 'walk in cooler', 'walk in freezer', 'walk-in', 'walk in', 'reach-in', 'reach in',
   'ice machine', 'ice maker', 'icemaker', 'soda fountain', 'soda machine', 'beverage cooler', 'display case', 'deli case', 'prep table',
   'sandwich unit', 'pizza table', 'cooler', 'freezer', 'refrigerator', 'fridge', 'compressor', 'condenser', 'condensing unit',
-  'evaporator', 'evap', 'fan motor', 'thermostat', 'expansion valve', 'txv', 'solenoid', 'defrost', 'drain line',
+  'evaporator', 'evap', 'fan motor', 'thermostat', 'expansion valve', 'txv', 'solenoid', 'defrost', 'drain line', 'dish machine', 'dishmachine', 'dish washer', 'pump', 'bearings', 'bearing',
   'grease reservoir', 'grease trap', 'fryer', 'hood', 'exhaust fan', 'make-up air', 'oven', 'combi', 'steamer', 'dishwasher',
   'air conditioner', 'air conditioning', 'a/c', 'ac unit', 'hvac', 'heat pump', 'furnace', 'heater', 'boiler', 'rooftop unit', 'rtu',
   'mini split', 'mini-split', 'chiller', 'cooling tower', 'glycol', 'keg cooler', 'kegerator', 'blast chiller', 'water filter',
@@ -34,7 +34,7 @@ const PROBLEMS = ['not cooling', "isn't cooling", "won't cool", 'not cold', 'too
   'ice buildup', 'frozen', 'leaking', 'leak', 'not working', "isn't working", "doesn't work", 'down', 'on the fritz', 'broken',
   'broke', 'stopped', 'not running', "won't start", 'tripping', 'tripped', 'breaker', 'alarm', 'noise', 'noisy', 'loud', 'rattling',
   'grinding', 'buzzing', 'short cycling', 'running constantly', 'water on the floor', 'dripping', 'temperature', 'degrees',
-  'problem', 'an issue', 'the issue', 'issues', 'trouble', 'defective', 'failed', 'acting up', 'again', 'no ice', 'not making ice', 'blowing hot',
+  'problem', 'an issue', 'the issue', 'machine issue', 'issues', 'trouble', 'defective', 'failed', 'acting up', 'again', 'no ice', 'not making ice', 'blowing hot',
   'hot air', 'smell', 'smoke', 'sparking', 'error code'];
 
 const SERVICE_VERBS = ['repair', 'repaired', 'fix', 'fixed', 'replace', 'replaced', 'install', 'installed', 'installation', 'service call', 'needs service',
@@ -98,8 +98,17 @@ export function collapseRepeats(text) {
   return removed ? t + ' [repeated phrase collapsed: audio may be unclear here]' : t;
 }
 
+/** Whisper's small model marks speaker turns with " - " dashes; turn them into readable line breaks. */
+export function cleanSpeakerDashes(text) {
+  let t = String(text || '');
+  const marks = (t.match(/(?:^|[.!?]\s+)-\s+(?=[A-Z0-9"'])/g) || []).length;
+  if (marks < 2 && !/^\s*-\s+/.test(t)) return t; // a lone dash is probably punctuation, not a turn marker
+  t = t.replace(/(^|[.!?]\s+)-\s+(?=[A-Z0-9"'])/g, (_m, pre) => (pre ? pre.trimEnd() + '\n' : ''));
+  return t.replace(/^\s*-\s+/, '').trim();
+}
+
 export function parseTranscript(raw) {
-  const text = String(raw || '').replace(/\r/g, '').replace(/<\/?details>|<\/?summary>/g, '').trim();
+  const text = cleanSpeakerDashes(String(raw || '').replace(/\r/g, '').replace(/<\/?details>|<\/?summary>/g, '').trim());
   const lines = text.split(/\n+/).map((l) => l.trim()).filter(Boolean);
   const sentences = [];
   const speakers = [];
@@ -179,6 +188,7 @@ export function normalizeProvidedPhone(input) {
 
 const NAME_TOKEN = "[A-Z][a-zA-Z'’-]+";
 function isName(w) {
+  if (w && /^[A-Z0-9]{2,3}$/.test(w)) return false; // abbreviations like OT, PO, AC
   return !!w && /^[A-Z][a-zA-Z'’-]+$/.test(w) && !STOP_NAMES.has(w.toLowerCase()) && !BIZ_WORDS.includes(w.toLowerCase()) && !CITIES.includes(w);
 }
 const BIZ_CAPTURE = "((?:[A-Z0-9][\\w'’&.-]*)(?:,?\\s+(?:[A-Z0-9][\\w'’&.-]*|&|and|of|the|de|del|la|los|las|el))*)";
@@ -257,6 +267,23 @@ export function extractPeopleAndBusiness(parsed) {
   }
   if (primary && OFFICE_NAMES.includes(primary.toLowerCase())) primary = '';
 
+  // Names Carson says when greeting or signing off ("Alright, <name>", "You bet, <name>", "See you tomorrow, <name>").
+  if (!primary) {
+    const addrRx = new RegExp("\\b(?:you betcha|you bet|thanks|thank you|see you(?: tomorrow| later| then)?|see ya|bye(?:[- ]bye)?|goodbye|take care|appreciate it|all right|alright|hey|hi|hello|okay|ok|sounds good)[,!]?\\s+(" + NAME_TOKEN + ")(?=\\s*[,.!?]|\\s*$)", 'gi');
+    for (const s of sentences) {
+      let m;
+      addrRx.lastIndex = 0;
+      while ((m = addrRx.exec(s.text))) {
+        const n = cap(m[1].toLowerCase());
+        if (!isName(n) || OFFICE_NAMES.includes(n.toLowerCase()) || STOP_NAMES.has(n.toLowerCase())) continue;
+        if (CITIES.some((c) => c.startsWith(n)) || looksBusiness(n)) continue;
+        primary = n;
+        break;
+      }
+      if (primary) break;
+    }
+  }
+
   const mentionRx = new RegExp("\\b(?:spoke (?:to|with)|spoken (?:to|with)|talked (?:to|with)|talk to|speak (?:to|with)|ask for|call|reach|contact|text|told|and)\\s+(?:(?:my|our|the|his|her)\\s+(?:manager|boss|owner|husband|wife|son|daughter|partner|chef|gm|supervisor|maintenance (?:guy|man|person|lead)|kitchen manager|assistant manager|coworker|co-worker)\\s+)?(" + NAME_TOKEN + ")(?:\\s+(?:at|from|with|over at)\\s+" + BIZ_CAPTURE + ")?", 'g');
   for (const s of sentences) {
     let m;
@@ -285,6 +312,7 @@ function rewriteIssue(t) {
   s = s.replace(/^i (?:was )?(?:just )?(?:calling|called) to\s+/i, 'Wants to ');
   s = s.replace(/^(?:i|we) (?:have|got|'ve got) (?:an?|the|our|my|some) (.+?) that (?:i|we) need(?:s)? (?:to get |to have |to be |be |get )?(?:repaired|fixed)\b/i, (_m, eq) => cap(eq) + ' needs repair');
   s = s.replace(/^we got an? (?:p\.?o\.?|purchase order) that came in,?\s*(?:for\s+)?(?:an?\s+)?(.+?)\.?$/i, (_m, what) => 'P.O. came in for a ' + what.replace(/^an?\s+/i, ''));
+  s = s.replace(/^(?:we're|we are|they're|they are|i'm|i am) having (?:an?|some|a little)?\s*/i, '');
   s = s.replace(/^an? (problem|issue|trouble) with\b/i, (_m, w) => cap(w) + ' with');
   s = s.replace(/\b(?:our|my)\b/gi, 'the').replace(/\bthat's attached\b/gi, 'attached').replace(/\bwe're\b/gi, "they're").replace(/\bwe've got\b/gi, 'they have').replace(/\bwe are\b/gi, 'they are').replace(/\bWe've got\b/g, 'They have');
   return cap(s.replace(/\s{2,}/g, ' ').trim());
@@ -315,6 +343,75 @@ function resolveRelative(phrase, callDate) {
     return fmtDate(addDays(callDate, diff)) + '–' + DAY_ABBR[0] + ' ' + addDays(callDate, diff + 1).getDate();
   }
   return '';
+}
+
+const HOUR_WORDS = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12 };
+const CLOCK_RX = /\b(?:(\d{1,2})(?::(\d{2}))?|(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?:\s+(thirty|fifteen))?)(?:\s*(o'?clock))?(?:\s*([ap])\.?\s?m\b\.?)?/gi;
+function findClocks(t) {
+  const out = [];
+  let m;
+  CLOCK_RX.lastIndex = 0;
+  while ((m = CLOCK_RX.exec(t))) {
+    const hasMarker = !!(m[5] || m[6]);
+    const before = t.slice(Math.max(0, m.index - 12), m.index);
+    if (!hasMarker && !/\b(?:at|by|around|about)\s+$/i.test(before)) continue;
+    if (/^\s*(?:st|nd|rd|th)\b/.test(t.slice(m.index + m[0].length))) continue;
+    const h = m[1] ? +m[1] : HOUR_WORDS[m[3].toLowerCase()];
+    if (!(h >= 1 && h <= 12)) continue;
+    const min = m[2] ? +m[2] : m[4] ? (m[4].toLowerCase() === 'thirty' ? 30 : 15) : 0;
+    out.push({ h, min, ampm: m[6] ? m[6].toLowerCase() + 'm' : '', index: m.index });
+  }
+  return out;
+}
+function fmtClock(c) {
+  const mm = String(c.min).padStart(2, '0');
+  if (c.ampm) return c.h + ':' + mm + ' ' + c.ampm.toUpperCase();
+  return c.h + ':' + mm;
+}
+function summarizeAppointment(sentences, text, callDate) {
+  // Don't override calls with date ranges, ordinal dates or deadlines; the clause logic handles those.
+  if (/\b(?:\d{1,2}(?:st|nd|rd|th)|weekend|next day|next week|either)\b/i.test(text)) return null;
+  const dayRx = /\b(today|tonight|tomorrow|(?:this |next |on )?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))\b/i;
+  // Requested day: the first day a caller asks for service (ignore "we'll be fine today" style remarks).
+  let day = null;
+  for (const s of sentences) {
+    for (const cl of s.text.split(/,\s+|;\s+|\bbut\b/i)) {
+      const d = cl.match(dayRx);
+      if (!d) continue;
+      if (/\b(fine|okay|ok|good|manage|survive|make it)\b[^.]*\b(today|tonight)\b/i.test(cl) && /^(today|tonight)$/i.test(d[1])) continue;
+      if (/\b(?:open|opens|closed|recorded)\b/i.test(cl)) continue;
+      day = d[1].toLowerCase();
+      break;
+    }
+    if (day) break;
+  }
+  // Agreed/proposed clock time: prefer a confirmation ("I'll be there at nine", "come by tomorrow, 8 o'clock a.m.").
+  let clock = null;
+  const confirmRx = /\b(?:i'?ll be there|i will be there|be there|see you|come by|come out|come in|we can come|swing by|stop by|how about|let'?s say|make it)\b/i;
+  for (const s of sentences) {
+    if (!confirmRx.test(s.text)) continue;
+    const cs = findClocks(s.text);
+    if (cs.length) clock = cs[cs.length - 1];
+  }
+  if (!clock) {
+    const all = sentences.flatMap((s) => (/\b(?:open|opens|office|recorded)\b/i.test(s.text) ? [] : findClocks(s.text)));
+    if (all.length === 1) clock = all[0];
+  }
+  if (!clock || (!day && !clock.ampm)) return null;
+  if (clock && !clock.ampm) {
+    // No AM/PM spoken: service visits at 6–11 are morning; otherwise leave it without AM/PM.
+    if (clock.h >= 6 && clock.h <= 11) clock = { ...clock, ampm: 'am' };
+    else if (clock.h === 12) clock = { ...clock, ampm: 'pm' };
+  }
+  let dayStr = '';
+  if (day) {
+    dayStr = cap(day.replace(/^(?:on)\s+/, ''));
+    const r = resolveRelative(day, callDate);
+    if (r) dayStr += ' (' + r + ')';
+  }
+  let out = dayStr ? dayStr + ' at ' + fmtClock(clock) : 'At ' + fmtClock(clock);
+  if (/\b(?:OT|overtime|over time)\b/.test(text)) out += '; OT mentioned';
+  return out;
 }
 
 export function parseLocalDate(s) {
@@ -367,9 +464,17 @@ export function extractServiceNote(transcript, opts = {}) {
   const used = new Set();
   const issueText = (p) => {
     let t = cleanSentence(p.text);
+    t = t.replace(/^(?:again|anyway)[,.]?\s+/i, '');
+    // "I'm not a pro like you guys, but that's just my guess and it's leaking ..." -> "it's leaking ..."
+    t = t.replace(/^.*?\b(?:just|only)\s+(?:my|the|a)\s+guess\b[,.]?\s*(?:and|but)?\s*/i, '');
+    // run-on (missing punctuation): drop a leading "This is <business> I have ..." intro before the equipment
+    t = t.replace(/^(?:hello[,.!]?\s*)*(?:this is|it's)\b[^.?!]{0,60}?\b(?=(?:I|we)\s+(?:have|got|'ve got)\b)/i, '');
+    // run-on: cut a trailing scheduling tail ("... Please come tomorrow ...") off the issue
+    const tail = t.search(/\b(?:please\s+)?(?:come|send someone|send somebody)\b[^.?!]{0,30}\b(?:today|tomorrow|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/i);
+    if (tail > 15 && scoreSentence(t.slice(0, tail)).eq.length) t = t.slice(0, tail).trim();
     const bm = t.match(/^(.*?),\s*but\s+(.*)$/i);
     if (bm && scoreSentence(bm[1]).eq.length === 0 && scoreSentence(bm[2]).score > 0) t = cap(bm[2]);
-    return rewriteIssue(t).replace(/[.!?]+$/, '');
+    return rewriteIssue(cap(t)).replace(/[.!?]+$/, '');
   };
   if (order.length) {
     const top = order[0];
@@ -435,6 +540,10 @@ export function extractServiceNote(transcript, opts = {}) {
   if (resolved.length) timingStr += (timingStr ? ' ' : '') + '(' + resolved.join('; ') + ')';
   if (urgent) timingStr = 'URGENT. ' + timingStr;
   if (!timingStr) timingStr = 'Not stated';
+
+  // Concise appointment summary: "Tomorrow (Sun Dec 13) at 9:00 AM" when the call settles on a day and a clock time.
+  const concise = summarizeAppointment(sentences, parsed.text, callDate);
+  if (concise) timingStr = (urgent && !/^URGENT/.test(concise) ? 'URGENT. ' : '') + concise;
 
   // Notes
   const notes = [];
