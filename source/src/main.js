@@ -311,3 +311,29 @@ async function setupSW() {
 setupSW();
 window.addEventListener('online', () => toast('Back online'));
 window.addEventListener('offline', () => toast('Offline. Cached model still works.'));
+
+// ---------- Android share target (My Files -> Share -> Caldwell) ----------
+async function handleSharedAudio() {
+  const params = new URLSearchParams(location.search);
+  const flag = params.get('shared');
+  if (!flag) return;
+  history.replaceState(null, '', location.pathname + location.hash);
+  if (flag !== '1') { showError(flag === 'none' ? 'No file came through from the share. Try sharing the recording again, or pick it with the button.' : 'Could not receive the shared file. Try picking it with the button.'); return; }
+  try {
+    if (!('serviceWorker' in navigator) || !navigator.serviceWorker.controller) await Promise.race([navigator.serviceWorker.ready, new Promise((r) => setTimeout(r, 5000))]).catch(() => {});
+    const cache = await caches.open('caldwell-share-v1');
+    const key = new URL('./__shared_audio__', BASE).href;
+    const res = await cache.match(key);
+    if (!res) { showError('The shared recording was not found. Try sharing it again, or pick it with the button.'); return; }
+    await cache.delete(key);
+    const blob = await res.blob();
+    const name = decodeURIComponent(res.headers.get('X-File-Name') || 'shared-recording');
+    const lm = Number(res.headers.get('X-Last-Modified')) || Date.now();
+    const file = new File([blob], name, { type: blob.type === 'application/octet-stream' ? '' : blob.type, lastModified: lm });
+    document.querySelector('.tab[data-tab="upload"]')?.click();
+    handleFile(file);
+  } catch (e) {
+    showError('Could not open the shared recording: ' + (e && e.message ? e.message : e));
+  }
+}
+handleSharedAudio();
