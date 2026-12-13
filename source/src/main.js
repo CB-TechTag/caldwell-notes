@@ -232,7 +232,21 @@ $('file').addEventListener('change', () => { const f = $('file').files[0]; if (f
 ['dragenter', 'dragover'].forEach((e) => drop.addEventListener(e, (ev) => { ev.preventDefault(); drop.classList.add('over'); }));
 ['dragleave', 'drop'].forEach((e) => drop.addEventListener(e, (ev) => { ev.preventDefault(); drop.classList.remove('over'); }));
 drop.addEventListener('drop', (ev) => { const f = ev.dataTransfer.files[0]; if (f) handleFile(f); });
+// The picker accepts any file (so phones show their file manager), so reject obvious non-audio picks up front.
+const NON_AUDIO_EXT = /\.(jpe?g|png|gif|webp|heic|heif|bmp|svg|pdf|docx?|xlsx?|pptx?|txt|rtf|csv|zip|rar|7z|apk|json|html?|vcf|ics)$/i;
+function nonAudioReason(f) {
+  const type = (f.type || '').toLowerCase();
+  if (/^(image|text)\//.test(type) || /^application\/(pdf|zip|json|msword|vnd\.)/.test(type)) return type;
+  if (!type.startsWith('audio/') && !type.startsWith('video/') && NON_AUDIO_EXT.test(f.name || '')) return 'file type';
+  return '';
+}
 function handleFile(f) {
+  const bad = nonAudioReason(f);
+  if (bad) {
+    $('filename').textContent = f.name + ' · ' + fmtMB(f.size);
+    showError('"' + f.name + '" doesn\'t look like an audio recording (' + bad + '). Pick a call recording such as .m4a, .mp3, .wav, .ogg, .aac, .amr or .3gp, or paste the transcript instead.');
+    return;
+  }
   $('filename').textContent = f.name + ' · ' + fmtMB(f.size);
   if (f.lastModified) $('call-date').value = todayISO(new Date(f.lastModified));
   processAudio(f, f.name);

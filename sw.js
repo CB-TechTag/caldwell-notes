@@ -1,6 +1,6 @@
 /* Caldwell Notes service worker — generated at build time from sw-template.js */
-const VERSION = 'f917511a20df';
-const PRECACHE = ["./","./.nojekyll","./_headers","./assets/BenzAMRRecorder-CrjV13GV.js","./assets/index-B1h5y2kF.js","./assets/index-B4ufTzYB.css","./assets/worker-DjnsP74M.js","./icons/apple-touch-icon.png","./icons/favicon-32.png","./icons/icon-192.png","./icons/icon-512.png","./icons/icon-maskable-512.png","./icons/icon.svg","./index.html","./manifest.webmanifest","./ort/ort-wasm-simd-threaded.jsep.mjs","./ort/ort-wasm-simd-threaded.jsep.wasm.bin"];
+const VERSION = 'b04f51cbd915';
+const PRECACHE = ["./","./.nojekyll","./_headers","./assets/BenzAMRRecorder-CrjV13GV.js","./assets/index-B4ufTzYB.css","./assets/index-rg9sD1Ix.js","./assets/worker-DjnsP74M.js","./icons/apple-touch-icon.png","./icons/favicon-32.png","./icons/icon-192.png","./icons/icon-512.png","./icons/icon-maskable-512.png","./icons/icon.svg","./index.html","./manifest.webmanifest","./ort/ort-wasm-simd-threaded.jsep.mjs","./ort/ort-wasm-simd-threaded.jsep.wasm.bin"];
 const SHELL = 'caldwell-shell-' + VERSION;
 const RUNTIME = 'caldwell-runtime-v1';
 const MODEL_HOSTS = /(^|\.)huggingface\.co$|(^|\.)hf\.co$|^cdn\.jsdelivr\.net$/;
