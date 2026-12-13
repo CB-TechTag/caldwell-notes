@@ -1,5 +1,6 @@
 // Caldwell Notes — on-device Whisper worker (Transformers.js v3, WebGPU → WASM fallback)
 import { pipeline, env, Tensor, WhisperTextStreamer } from '@huggingface/transformers';
+import { segmentAudio, levelAudio } from './segment.js';
 
 env.allowLocalModels = false;
 env.useBrowserCache = true; // model files persist in Cache Storage ("transformers-cache") for offline use
@@ -107,48 +108,70 @@ async function detectLanguage(audio) {
   return { code: best, name: LANG_NAMES[best] || best, prob };
 }
 
+// A decoding loop (same few words over and over) means Whisper lost the thread on that stretch.
+function looksLooped(t) {
+  const words = t.toLowerCase().replace(/[^a-z0-9' ]+/g, ' ').split(/\s+/).filter(Boolean);
+  if (words.length < 12) return false;
+  for (let n = 1; n <= 6; n++) {
+    let run = 0;
+    for (let i = n; i + n <= words.length; i += n) {
+      if (words.slice(i, i + n).join(' ') === words.slice(i - n, i).join(' ')) { if (++run >= 3) return true; } else run = 0;
+    }
+  }
+  return new Set(words).size / words.length < 0.3;
+}
+
+async function runPipe(audio, opts) {
+  try {
+    return await pipe(audio, opts);
+  } catch (e) {
+    if (device !== 'webgpu') throw e;
+    post('status', { text: 'WebGPU run failed, retrying on CPU…' });
+    await load({ model: loadedKey.split('|')[0], engine: 'wasm' });
+    const { streamer, ...rest } = opts;
+    return await pipe(audio, rest);
+  }
+}
+
 async function transcribe({ audio, mode }) {
   const t0 = performance.now();
+  const durationS = audio.length / 16000;
+  // Phone recordings are often quiet or carry a DC offset: level them, then cut at natural pauses into ≤28 s
+  // pieces so every word is decoded exactly once (no 30 s seam merging, which dropped/duplicated sentences).
+  const leveled = levelAudio(audio);
+  const segs = segmentAudio(leveled);
   let lang = { code: 'en', name: 'English', prob: 1 };
   if (mode !== 'en') {
     post('status', { text: 'Detecting language…' });
-    try { lang = await detectLanguage(audio); } catch (e) { lang = { code: null, name: 'Unknown', prob: 0 }; }
+    // Detect on real speech (the longest segment), not on leading silence or ringing.
+    const probe = segs.reduce((a, b) => (b.end - b.start > a.end - a.start ? b : a), segs[0]);
+    try { lang = await detectLanguage(leveled.subarray(probe.start, probe.end)); } catch (e) { lang = { code: null, name: 'Unknown', prob: 0 }; }
     post('language', lang);
   }
-  const translate = mode !== 'en' && lang.code !== 'en';
-  const opts = {
-    chunk_length_s: 30,
-    stride_length_s: 5,
-    return_timestamps: false,
-    task: translate ? 'translate' : 'transcribe',
-    language: translate ? (lang.code || null) : 'en',
-  };
-  const durationS = audio.length / 16000;
-  let partial = '';
-  let chunkIdx = 0;
-  const nChunks = Math.max(1, Math.ceil(durationS / 25));
-  try {
-    opts.streamer = new WhisperTextStreamer(pipe.tokenizer, {
-      skip_prompt: true,
-      callback_function: (txt) => { partial += txt; post('partial', { text: partial }); },
-      on_chunk_start: () => { chunkIdx++; post('status', { text: (translate ? 'Translating ' + lang.name + ' → English' : 'Transcribing') + ' (part ' + Math.min(chunkIdx, nChunks) + ' of ~' + nChunks + ')…' }); },
-    });
-  } catch {}
-  post('status', { text: translate ? 'Translating ' + lang.name + ' → English…' : 'Transcribing…' });
-  let out;
-  try {
-    out = await pipe(audio, opts);
-  } catch (e) {
-    if (device === 'webgpu') {
-      post('status', { text: 'WebGPU run failed, retrying on CPU…' });
-      const model = loadedKey.split('|')[0];
-      await load({ model, engine: 'wasm' });
-      delete opts.streamer;
-      out = await pipe(audio, opts);
-    } else throw e;
+  // English speech is always transcribed (never "translated", which degrades English); translate only real non-English.
+  const translate = mode !== 'en' && !!lang.code && lang.code !== 'en';
+  const base = { task: translate ? 'translate' : 'transcribe', language: translate ? lang.code : 'en', return_timestamps: false };
+  const verb = translate ? 'Translating ' + lang.name + ' → English' : 'Transcribing';
+  const parts = [];
+  for (let i = 0; i < segs.length; i++) {
+    const piece = leveled.subarray(segs[i].start, segs[i].end);
+    post('status', { text: verb + (segs.length > 1 ? ' (part ' + (i + 1) + ' of ' + segs.length + ')' : '') + '…' });
+    const opts = { ...base };
+    let live = '';
+    try {
+      opts.streamer = new WhisperTextStreamer(pipe.tokenizer, { skip_prompt: true, callback_function: (txt) => { live += txt; post('partial', { text: (parts.join(' ') + ' ' + live).trim() }); } });
+    } catch {}
+    let text = ((await runPipe(piece, opts)).text || '').trim();
+    if (looksLooped(text)) {
+      // Retry that stretch with loop suppression rather than passing a stuck loop on to the note.
+      const retry = ((await runPipe(piece, { ...base, no_repeat_ngram_size: 3, repetition_penalty: 1.15 })).text || '').trim();
+      if (retry) text = retry;
+    }
+    if (text) parts.push(text);
+    post('partial', { text: parts.join(' ') });
   }
-  const text = (Array.isArray(out) ? out.map((o) => o.text).join(' ') : out.text || '').replace(/\s+/g, ' ').trim();
-  post('result', { text, language: lang, translated: translate, device, seconds: (performance.now() - t0) / 1000, durationS });
+  const text = parts.join(' ').replace(/\s+/g, ' ').trim();
+  post('result', { text, language: lang, translated: translate, device, seconds: (performance.now() - t0) / 1000, durationS, segments: segs.length });
 }
 
 self.addEventListener('message', async (ev) => {

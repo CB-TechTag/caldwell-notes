@@ -12,7 +12,9 @@ let worker = null;
 let busy = false;
 let current = null; // { fields, meta }
 let lastSource = { language: null, translated: false };
-const settings = Object.assign({ model: 'onnx-community/whisper-base', mode: 'auto', engine: 'auto' }, JSON.parse(localStorage.getItem(LS_SETTINGS) || '{}'));
+const settings = Object.assign({ model: 'onnx-community/whisper-small', mode: 'auto', engine: 'auto' }, JSON.parse(localStorage.getItem(LS_SETTINGS) || '{}'));
+// v2 (Dec 2026): Base misheard real phone calls (names, phone numbers); Small is now the default. Move old Base defaults up once.
+if (!settings.v2) { if (settings.model === 'onnx-community/whisper-base') settings.model = 'onnx-community/whisper-small'; settings.v2 = 1; localStorage.setItem(LS_SETTINGS, JSON.stringify(settings)); }
 
 function todayISO(d = new Date()) {
   const z = (n) => String(n).padStart(2, '0');

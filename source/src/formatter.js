@@ -147,6 +147,22 @@ export function extractPhones(raw) {
   }
   return out;
 }
+/** Digit runs that sound like a callback number but aren't a full 10-digit number (Whisper dropped/added a digit). */
+export function extractPartialPhones(raw, full = []) {
+  const text = normalizeSpokenDigits(raw);
+  const rx = /(?<![\d-])\d[\d.-]{5,15}\d(?![\d-])/g;
+  const out = [];
+  let m;
+  while ((m = rx.exec(text))) {
+    const digits = m[0].replace(/\D/g, '');
+    if (digits.length < 7 || digits.length === 10 || (digits.length === 11 && digits[0] === '1') || digits.length > 12) continue;
+    if (full.some((p) => p.digits.includes(digits) || digits.includes(p.digits))) continue;
+    const before = text.slice(Math.max(0, m.index - 50), m.index).toLowerCase();
+    if (!/\b(call|number|cell|phone|reach|text|line|at)\b/.test(before)) continue;
+    if (!out.some((o) => o.digits === digits)) out.push({ heard: m[0], digits });
+  }
+  return out;
+}
 export function formatPhone(p) {
   if (!p) return '';
   let s = p.number + (p.ext ? ', ext. ' + p.ext : '');
@@ -464,10 +480,12 @@ export function extractServiceNote(transcript, opts = {}) {
   if (opts.detectedLanguage && opts.translated) notes.push('Translated from ' + opts.detectedLanguage + ' on-device; double-check names and numbers');
   const unclear = parsed.text.match(UNCLEAR_RX);
   if (unclear) notes.push('Unclear: ' + unclear.length + ' part(s) of the audio, see transcript');
-  if (!phones.length) notes.push('No callback number given');
+  const partial = phones.length ? [] : extractPartialPhones(parsed.text);
+  if (partial.length) notes.push('Callback number was not heard clearly: check the recording');
+  else if (!phones.length) notes.push('No callback number given');
   if (!primary) notes.push('No contact name given');
 
-  let numberStr = phones.length ? formatPhone(phones[0]) : 'Not given';
+  let numberStr = phones.length ? formatPhone(phones[0]) : partial.length ? 'Unclear: heard "' + partial[0].heard + '" (' + partial[0].digits.length + ' digits, should be 10), check recording' : 'Not given';
   if (phones.length > 1) numberStr += ' / ' + phones.slice(1).map(formatPhone).join(' / ');
 
   return {
