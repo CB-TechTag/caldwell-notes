@@ -80,9 +80,10 @@
         <summary>Transcription settings</summary>
         <label class="lbl" for="model">Whisper model (downloads once, then offline)</label>
         <select id="model">
-          <option value="onnx-community/whisper-tiny">Tiny: fastest, ~120 MB (weaker accuracy &amp; translation)</option>
-          <option value="onnx-community/whisper-base">Base: faster, ~200 MB (misses more names &amp; numbers)</option>
-          <option value="onnx-community/whisper-small" selected>Small: most accurate, ~390 MB (recommended)</option>
+          <option value="onnx-community/whisper-small#q4-q8" selected>Small, phone-safe: most accurate, ~215 MB, ~1.5 GB RAM (recommended)</option>
+          <option value="onnx-community/whisper-base#q4-q8">Light: fastest, ~75 MB, ~0.9 GB RAM (misses more names &amp; numbers)</option>
+          <option value="onnx-community/whisper-tiny">Tiny: smallest, ~120 MB (weak accuracy)</option>
+          <option value="onnx-community/whisper-small">Small HQ: desktop / high RAM only, ~390 MB, ~2.4 GB RAM (can crash phones)</option>
         </select>
         <label class="lbl" for="mode">Language</label>
         <select id="mode">
@@ -91,10 +92,12 @@
         </select>
         <label class="lbl" for="engine">Engine</label>
         <select id="engine">
-          <option value="auto" selected>Auto (WebGPU if available, else CPU)</option>
+          <option value="auto" selected>Auto (CPU on phones, WebGPU on desktop)</option>
           <option value="wasm">CPU only (WASM, most compatible)</option>
+          <option value="webgpu">WebGPU (experimental, uses more RAM)</option>
         </select>
         <button class="btn ghost wide" id="preload">Download / check model now</button>
+        <button class="btn ghost wide" id="clear-models">Clear cached models (free storage)</button>
       </details>
     </section>
 

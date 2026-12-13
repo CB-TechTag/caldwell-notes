@@ -12,6 +12,10 @@ const LANG_NAMES = { en: 'English', es: 'Spanish', zh: 'Chinese', yue: 'Cantones
   so: 'Somali', am: 'Amharic', haw: 'Hawaiian', ne: 'Nepali', sr: 'Serbian', hr: 'Croatian', bs: 'Bosnian', sq: 'Albanian', az: 'Azerbaijani',
   ka: 'Georgian', mn: 'Mongolian', kk: 'Kazakh', uz: 'Uzbek', jw: 'Javanese', su: 'Sundanese', la: 'Latin', cy: 'Welsh', ga: 'Irish' };
 
+// Phones (Android Chrome) kill a tab that uses too much RAM ("Aw, Snap!"): keep the CPU engine, 2 threads and lighter model files there.
+const IS_MOBILE = /Android|iPhone|iPad|iPod|Mobile/i.test((self.navigator && navigator.userAgent) || '');
+
+let lastThreads = 0;
 let pipe = null;
 let loadedKey = '';
 let device = 'wasm';
@@ -27,11 +31,15 @@ async function webgpuInfo() {
   } catch { return null; }
 }
 
-async function load({ model, engine, ortBase }) {
+async function load({ model: modelKey, engine, ortBase, threads, sess }) {
+  lastThreads = threads;
+  const [model, variant0 = ''] = modelKey.split('#');
+  const variant = variant0 || (/whisper-tiny/.test(model) ? 'q4-q8' : ''); // tiny with 4-bit encoder/8-bit decoder: ~0.8 GB RAM instead of 1.2 GB // e.g. onnx-community/whisper-small#lite
   if (ortBase) {
     env.backends.onnx.wasm.wasmPaths = ortBase; // bundled locally → works offline
     // Static hosts without COOP/COEP headers (e.g. GitHub Pages) can't use SharedArrayBuffer: stay single-threaded there.
-    env.backends.onnx.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, self.navigator.hardwareConcurrency || 2) : 1;
+    const wanted = Number(threads) > 0 ? Number(threads) : IS_MOBILE ? 2 : 4;
+    env.backends.onnx.wasm.numThreads = self.crossOriginIsolated ? Math.min(wanted, self.navigator.hardwareConcurrency || 2) : 1;
     // The ONNX runtime .wasm (21 MB) ships gzip-compressed (5 MB) so it fits static-host upload limits; unpack once per worker.
     if (!env.backends.onnx.wasm.wasmBinary) {
       const res = await fetch(ortBase + 'ort-wasm-simd-threaded.jsep.wasm.bin');
@@ -44,10 +52,11 @@ async function load({ model, engine, ortBase }) {
       env.backends.onnx.wasm.wasmBinary = buf;
     }
   }
-  const gpu = engine === 'wasm' ? null : await webgpuInfo();
+  // WebGPU on a phone means big GPU buffers on top of the model in RAM: only use it there when explicitly chosen.
+  const gpu = engine === 'wasm' || (IS_MOBILE && engine !== 'webgpu') ? null : await webgpuInfo();
   const want = gpu ? 'webgpu' : 'wasm';
-  const key = model + '|' + want;
-  if (pipe && loadedKey === key) { post('ready', { device, model }); return; }
+  const key = modelKey + '|' + want;
+  if (pipe && loadedKey === key) { post('ready', { device, model: modelKey }); return; }
   if (pipe) { try { await pipe.dispose(); } catch {} pipe = null; }
   const files = new Map();
   const progress_callback = (p) => {
@@ -67,9 +76,13 @@ async function load({ model, engine, ortBase }) {
     // while a full-precision encoder + 4-bit decoder is accurate and fast. Same files for CPU and WebGPU,
     // so switching engines doesn't re-download. whisper-small uses an fp16 encoder to keep the download sane.
     const small = /whisper-small/.test(model);
-    const dtype = { encoder_model: small && (dev === 'wasm' || (gpu && gpu.f16)) ? 'fp16' : 'fp32', decoder_model_merged: 'q4' };
+    // 'lite' = 4-bit encoder AND decoder (about 290 MB, far less RAM); tested accurate on Carson's calls, unlike 8-bit encoders which loop.
+    const dt = /^(fp32|fp16|q8|q4)-(fp32|fp16|q8|q4)$/.exec(variant === 'lite' ? 'q4-q4' : variant);
+    const dtype = dt
+      ? { encoder_model: dt[1], decoder_model_merged: dt[2] }
+      : { encoder_model: small && (dev === 'wasm' || (gpu && gpu.f16)) ? 'fp16' : 'fp32', decoder_model_merged: 'q4' };
     post('status', { text: 'Loading ' + model.split('/').pop() + ' on ' + (dev === 'webgpu' ? 'WebGPU' : 'CPU (WASM)') + '…' });
-    return pipeline('automatic-speech-recognition', model, { device: dev, dtype, progress_callback });
+    return pipeline('automatic-speech-recognition', model, { device: dev, dtype, progress_callback, ...(sess ? { session_options: sess } : {}) });
   };
   try {
     pipe = await tryLoad(want);
@@ -80,8 +93,8 @@ async function load({ model, engine, ortBase }) {
     pipe = await tryLoad('wasm');
     device = 'wasm';
   }
-  loadedKey = model + '|' + device;
-  post('ready', { device, model });
+  loadedKey = modelKey + '|' + device;
+  post('ready', { device, model: modelKey });
 }
 
 async function detectLanguage(audio) {
@@ -127,13 +140,14 @@ async function runPipe(audio, opts) {
   } catch (e) {
     if (device !== 'webgpu') throw e;
     post('status', { text: 'WebGPU run failed, retrying on CPU…' });
-    await load({ model: loadedKey.split('|')[0], engine: 'wasm' });
+    await load({ model: loadedKey.split('|')[0], engine: 'wasm', threads: lastThreads });
     const { streamer, ...rest } = opts;
     return await pipe(audio, rest);
   }
 }
 
 async function transcribe({ audio, mode }) {
+  audio = audio instanceof Float32Array ? audio : new Float32Array(audio);
   const t0 = performance.now();
   const durationS = audio.length / 16000;
   // Phone recordings are often quiet or carry a DC offset: level them, then cut at natural pauses into ≤28 s
@@ -179,7 +193,7 @@ self.addEventListener('message', async (ev) => {
   try {
     if (msg.type === 'load') await load(msg);
     else if (msg.type === 'transcribe') {
-      if (!pipe) await load(msg);
+      await load(msg); // no-op when this model is already loaded; otherwise disposes the old pipeline first (never two models in RAM)
       await transcribe(msg);
     }
   } catch (e) {

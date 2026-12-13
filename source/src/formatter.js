@@ -265,7 +265,7 @@ export function extractPeopleAndBusiness(parsed) {
       if (m && isName(m[1]) && !OFFICE_NAMES.includes(m[1].toLowerCase())) { primary = m[1]; break; }
     }
   }
-  if (primary && OFFICE_NAMES.includes(primary.toLowerCase())) primary = '';
+  if (primary && primary.toLowerCase().split(/\s+/).every((w) => OFFICE_NAMES.includes(w))) primary = '';
 
   // Names Carson says when greeting or signing off ("Alright, <name>", "You bet, <name>", "See you tomorrow, <name>").
   if (!primary) {

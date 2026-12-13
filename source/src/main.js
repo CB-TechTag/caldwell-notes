@@ -12,9 +12,33 @@ let worker = null;
 let busy = false;
 let current = null; // { fields, meta }
 let lastSource = { language: null, translated: false };
-const settings = Object.assign({ model: 'onnx-community/whisper-small', mode: 'auto', engine: 'auto' }, JSON.parse(localStorage.getItem(LS_SETTINGS) || '{}'));
-// v2 (Dec 2026): Base misheard real phone calls (names, phone numbers); Small is now the default. Move old Base defaults up once.
-if (!settings.v2) { if (settings.model === 'onnx-community/whisper-base') settings.model = 'onnx-community/whisper-small'; settings.v2 = 1; localStorage.setItem(LS_SETTINGS, JSON.stringify(settings)); }
+const DEFAULT_MODEL = 'onnx-community/whisper-small#q4-q8'; // ~1.5 GB renderer RAM: below what Android Chrome tolerated for Base
+const LIGHT_MODEL = 'onnx-community/whisper-base#q4-q8'; // ~0.9 GB
+const settings = Object.assign({ model: DEFAULT_MODEL, mode: 'auto', engine: 'auto' }, JSON.parse(localStorage.getItem(LS_SETTINGS) || '{}'));
+// v3 (Dec 2026): the full-precision Small (and the older Base) used 1.8-2.4 GB of RAM and crashed Android Chrome ("Aw, Snap!").
+// Move everyone who was auto-bumped to those onto the phone-safe default, once. Users can still pick Small HQ afterwards.
+let startupNotice = '';
+if (!settings.v3) {
+  if (settings.model === 'onnx-community/whisper-small' || settings.model === 'onnx-community/whisper-base') settings.model = DEFAULT_MODEL;
+  if (settings.engine === 'webgpu') settings.engine = 'auto';
+  settings.v2 = 1; settings.v3 = 1;
+  localStorage.setItem(LS_SETTINGS, JSON.stringify(settings));
+}
+// Crash recovery: if the last transcription never finished (the tab was killed for low memory), step down to a lighter model.
+const LS_INFLIGHT = 'caldwell.inflight';
+const wasInflight = localStorage.getItem(LS_INFLIGHT);
+if (wasInflight) {
+  localStorage.removeItem(LS_INFLIGHT);
+  const next = wasInflight === DEFAULT_MODEL || wasInflight === 'onnx-community/whisper-small' ? LIGHT_MODEL : wasInflight === LIGHT_MODEL ? 'onnx-community/whisper-tiny' : null;
+  if (next && settings.model === wasInflight) {
+    settings.model = next; settings.engine = settings.engine === 'webgpu' ? 'auto' : settings.engine;
+    localStorage.setItem(LS_SETTINGS, JSON.stringify(settings));
+    startupNotice = 'The last transcription ran out of memory and the tab was closed by the phone. Caldwell switched to the lighter "' + (next === LIGHT_MODEL ? 'Light' : 'Tiny') + '" model. You can change this in Transcription settings.';
+  }
+}
+const markInflight = () => localStorage.setItem(LS_INFLIGHT, settings.model);
+const clearInflight = () => localStorage.removeItem(LS_INFLIGHT);
+window.addEventListener('pagehide', clearInflight); // a normal close/refresh is not a crash
 
 function todayISO(d = new Date()) {
   const z = (n) => String(n).padStart(2, '0');
@@ -52,7 +76,7 @@ function getWorker() {
   if (worker) return worker;
   worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
   worker.addEventListener('message', onWorkerMessage);
-  worker.addEventListener('error', (e) => { finishBusy(); showError('Transcriber crashed: ' + (e.message || 'unknown error') + '. Try the CPU engine or a smaller model.'); });
+  worker.addEventListener('error', (e) => { clearInflight(); finishBusy(); showError('Transcriber crashed: ' + (e.message || 'unknown error') + '. Try the CPU engine or a smaller model.'); });
   return worker;
 }
 let pending = null;
@@ -80,8 +104,10 @@ function onWorkerMessage(ev) {
 }
 function callWorker(type, payload, transfer = []) {
   return new Promise((resolve, reject) => {
-    pending = { type, resolve, reject };
-    getWorker().postMessage({ type, model: settings.model, engine: settings.engine, mode: settings.mode, ortBase: BASE + 'ort/', ...payload }, transfer);
+    markInflight();
+    const done = (fn) => (v) => { clearInflight(); fn(v); };
+    pending = { type, resolve: done(resolve), reject: done(reject) };
+    getWorker().postMessage({ type, model: settings.model, engine: settings.engine, mode: settings.mode, threads: settings.threads || 0, sess: settings.sess || null, ortBase: BASE + 'ort/', ...payload }, transfer);
   });
 }
 function startBusy() { busy = true; showError(''); document.querySelectorAll('#paste-go,#preload,#rec-start').forEach((b) => (b.disabled = true)); }
@@ -92,6 +118,22 @@ $('preload').addEventListener('click', async () => {
   startBusy(); setStatus('Preparing model…', { pct: 0 });
   try { await callWorker('load', {}); } catch (e) { finishBusy(); showError('Model load failed: ' + e.message); }
 });
+
+$('clear-models').addEventListener('click', async () => {
+  if (busy) return;
+  if (!confirm('Delete the downloaded Whisper models from this phone? The app keeps working, but the next transcription will download a model again (Wi-Fi recommended).')) return;
+  try {
+    let freed = 0;
+    if ('caches' in self) {
+      const c = await caches.open('transformers-cache');
+      for (const k of await c.keys()) { const r = await c.match(k); const n = Number(r && r.headers.get('content-length')) || 0; freed += n; await c.delete(k); }
+    }
+    if (worker) { worker.terminate(); worker = null; pending = null; }
+    toast('Cleared cached models' + (freed ? ' (' + fmtMB(freed) + ')' : ''));
+  } catch (e) { showError('Could not clear cached models: ' + (e.message || e)); }
+  refreshModelPill();
+});
+if (startupNotice) showError(startupNotice);
 
 // ---------- Pipeline ----------
 async function processAudio(fileOrBlob, label) {
@@ -288,10 +330,10 @@ async function refreshModelPill() {
     if (!('caches' in self)) { pill.textContent = 'Model: no cache'; return; }
     const c = await caches.open('transformers-cache');
     const keys = await c.keys();
-    const id = settings.model;
+    const id = settings.model.split('#')[0];
     const hits = keys.filter((k) => k.url.includes(id + '/'));
     const hasOnnx = hits.some((k) => /\/onnx\//.test(k.url));
-    pill.textContent = 'Model: ' + id.split('/').pop().replace('whisper-', '') + (hasOnnx ? ' cached ✓' : ' not downloaded');
+    pill.textContent = 'Model: ' + ({ 'onnx-community/whisper-small#q4-q8': 'Small (phone-safe)', 'onnx-community/whisper-base#q4-q8': 'Light', 'onnx-community/whisper-tiny': 'Tiny', 'onnx-community/whisper-small': 'Small HQ' }[settings.model] || settings.model.split('/').pop()) + (hasOnnx ? ' cached ✓' : ' not downloaded');
     pill.className = 'pill ' + (hasOnnx ? 'ok' : 'warn');
   } catch { pill.textContent = 'Model: unknown'; }
 }
