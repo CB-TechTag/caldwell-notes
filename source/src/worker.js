@@ -1,6 +1,7 @@
 // Caldwell Notes — on-device Whisper worker (Transformers.js v3, WebGPU → WASM fallback)
 import { pipeline, env, Tensor, WhisperTextStreamer } from '@huggingface/transformers';
 import { segmentAudio, levelAudio } from './segment.js';
+import { decodeSegment } from './guard.js';
 
 env.allowLocalModels = false;
 env.useBrowserCache = true; // model files persist in Cache Storage ("transformers-cache") for offline use
@@ -121,19 +122,6 @@ async function detectLanguage(audio) {
   return { code: best, name: LANG_NAMES[best] || best, prob };
 }
 
-// A decoding loop (same few words over and over) means Whisper lost the thread on that stretch.
-function looksLooped(t) {
-  const words = t.toLowerCase().replace(/[^a-z0-9' ]+/g, ' ').split(/\s+/).filter(Boolean);
-  if (words.length < 12) return false;
-  for (let n = 1; n <= 6; n++) {
-    let run = 0;
-    for (let i = n; i + n <= words.length; i += n) {
-      if (words.slice(i, i + n).join(' ') === words.slice(i - n, i).join(' ')) { if (++run >= 3) return true; } else run = 0;
-    }
-  }
-  return new Set(words).size / words.length < 0.3;
-}
-
 async function runPipe(audio, opts) {
   try {
     return await pipe(audio, opts);
@@ -175,12 +163,7 @@ async function transcribe({ audio, mode }) {
     try {
       opts.streamer = new WhisperTextStreamer(pipe.tokenizer, { skip_prompt: true, callback_function: (txt) => { live += txt; post('partial', { text: (parts.join(' ') + ' ' + live).trim() }); } });
     } catch {}
-    let text = ((await runPipe(piece, opts)).text || '').trim();
-    if (looksLooped(text)) {
-      // Retry that stretch with loop suppression rather than passing a stuck loop on to the note.
-      const retry = ((await runPipe(piece, { ...base, no_repeat_ngram_size: 3, repetition_penalty: 1.15 })).text || '').trim();
-      if (retry) text = retry;
-    }
+    const text = await decodeSegment(piece, base, !translate, opts.streamer || null, runPipe);
     if (text) parts.push(text);
     post('partial', { text: parts.join(' ') });
   }

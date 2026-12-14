@@ -12,7 +12,7 @@ const BIZ_WORDS = ['bakery', 'restaurant', 'market', 'mercado', 'equipment', 'ca
   'hospital', 'clinic', 'center', 'centre', 'club', 'lodge', 'resort', 'casino', 'station', 'shop', 'tavern', 'pub', 'steakhouse',
   'sushi', 'thai', 'chinese', 'mexican', 'kitchens', 'refrigeration', 'mechanical', 'hvac', 'distributing', 'distribution',
   'produce', 'packing', 'cold storage', 'warehouse', 'costco', 'safeway', 'walmart', 'target', 'starbucks', "mcdonald's", 'subway',
-  'nob hill', "raley's", 'whole foods', 'sprouts', "wendy's", 'chevron', 'arco'];
+  'nob hill', "raley's", 'whole foods', 'sprouts', "wendy's", 'chevron', 'arco', 'house', 'railroad', 'railway', 'chart house', 'grille', 'buffet', 'cantina', 'saloon', 'ranch', 'vineyards', 'arena', 'casino'];
 
 const CITIES = ['Hollister', 'Salinas', 'San Jose', 'Santa Cruz', 'Gilroy', 'Monterey', 'Watsonville', 'Morgan Hill', 'San Juan Bautista',
   'Seaside', 'Marina', 'Castroville', 'Prunedale', 'Aptos', 'Capitola', 'Scotts Valley', 'Los Gatos', 'Campbell', 'Santa Clara',
@@ -36,6 +36,14 @@ const PROBLEMS = ['not cooling', "isn't cooling", "won't cool", 'not cold', 'too
   'grinding', 'buzzing', 'short cycling', 'running constantly', 'water on the floor', 'dripping', 'temperature', 'degrees',
   'problem', 'an issue', 'the issue', 'machine issue', 'issues', 'trouble', 'defective', 'failed', 'acting up', 'again', 'no ice', 'not making ice', 'blowing hot',
   'hot air', 'smell', 'smoke', 'sparking', 'error code'];
+
+const SYMPTOMS = ['running hard', 'running really hard', 'hitting', 'hits', 'banging', 'knocking', 'squealing', 'squeaking', 'frozen up', 'froze up',
+  'iced up', 'icing', 'feels like warm', 'feel like warm', 'feels warm', 'getting warm', 'warm', 'not cooling', 'not holding', 'won\'t hold', 'leaking', 'leak',
+  'down last night', 'went down', 'going down', 'is down', 'are down', 'was down', 'were down', 'down', 'tripping', 'tripped', 'won\'t start', 'not working',
+  'not running', 'noise', 'noisy', 'loud', 'rattling', 'grinding', 'buzzing', 'smell', 'smoke', 'on the fritz', 'acting up'];
+const SYMPTOM_RX = /\b(?:running (?:really |very )?hard|hitting|banging|knocking|squeal\w*|frozen up|froze up|iced up|icing up|(?:feels?|feels like|getting)(?:,? like)? warm|warm|not cooling|not holding|leaking|down last night|went down|is down|are down|was down|were down|tripping|tripped|won'?t start|not working|noisy|rattling|grinding|on the fritz)\b/i;
+const CARSON_RX = /\b(?:i'?m headed|i am headed|i'?ve got to go|i have to go|i gotta go|i'?ll get to|i will get to|i can make it|i'?ll be there|i will be there|what time|is this something|would you like (?:me|to have me)|do you want me|i'?ve got one call|one call ahead|best i can do|driving the opposite|i can do that|i can make it up|when i get done|i'?ll give you a call|let you know i'?m headed|headed that way)\b/i;
+const OTHER_JOB_RX = /\b(?:different call|another call|other call|call ahead|ahead of you|opposite way|pebble beach)\b/i;
 
 const SERVICE_VERBS = ['repair', 'repaired', 'fix', 'fixed', 'replace', 'replaced', 'install', 'installed', 'installation', 'service call', 'needs service',
   'serviced', 'maintenance', 'look at', 'check it out', 'quote', 'estimate', 'schedule', 'p.o.', 'po', 'purchase order',
@@ -107,8 +115,29 @@ export function cleanSpeakerDashes(text) {
   return t.replace(/^\s*-\s+/, '').trim();
 }
 
+
+/** Conservative fixes for mishearings seen on Carson's calls. Never changes digits. */
+export function applyDomainCorrections(text) {
+  let t = String(text || '');
+  t = t.replace(/\b(?:char|chart|charge|chard)[\s-]?house\b/gi, 'Chart House');
+  t = t.replace(/\b(?:disk|disc)[\s-]?machine/gi, (m) => (m[0] === 'D' ? 'Dish machine' : 'dish machine'));
+  t = t.replace(/\byou got a bus\b/gi, 'you got it, boss');
+  if (/\bJuan\b/.test(t)) t = t.replace(/\b(thank you|thanks),?\s+one\b(?=\s*(?:[,.!?]|$))/gi, (_m, a) => a + ', Juan');
+  return t;
+}
+
+/** Split run-on sentences where a turn starts with Okay/Yeah/All right but Whisper left out the punctuation. */
+function splitRunOns(sentences) {
+  const out = [];
+  for (const s of sentences) {
+    const pieces = s.text.split(/(?<=[a-z0-9])\s+(?=(?:Okay|Ok|All right|Alright|Yeah)[,.!?\s])/);
+    for (const p of pieces) if (p.trim()) out.push({ ...s, text: p.trim() });
+  }
+  return out;
+}
+
 export function parseTranscript(raw) {
-  const text = cleanSpeakerDashes(String(raw || '').replace(/\r/g, '').replace(/<\/?details>|<\/?summary>/g, '').trim());
+  const text = applyDomainCorrections(cleanSpeakerDashes(String(raw || '').replace(/\r/g, '').replace(/<\/?details>|<\/?summary>/g, '').trim()));
   const lines = text.split(/\n+/).map((l) => l.trim()).filter(Boolean);
   const sentences = [];
   const speakers = [];
@@ -156,6 +185,49 @@ export function extractPhones(raw) {
   }
   return out;
 }
+
+const DIGIT_WORD = { zero: '0', oh: '0', o: '0', one: '1', two: '2', three: '3', four: '4', five: '5', six: '6', seven: '7', eight: '8', nine: '9' };
+/** Spoken digit words -> digits, but only inside a phone-number dictation (after a "phone number"/"call back" prompt). */
+function digitsFromWords(text) {
+  const promptRx = /\b(?:phone number|number for you|good number|call (?:me|you|us) back|callback|reach (?:me|you)|your number|my number|cell)\b/gi;
+  let m; const spans = [];
+  while ((m = promptRx.exec(text))) spans.push([m.index, m.index + 220]);
+  if (!spans.length) return text;
+  return text.replace(/\b(?:(?:zero|oh|o|one|two|three|four|five|six|seven|eight|nine)[\s,.-]+){2,}(?:zero|oh|o|one|two|three|four|five|six|seven|eight|nine)\b/gi, (mm, off) =>
+    spans.some(([a, b]) => off >= a && off <= b) ? mm.split(/[\s,.-]+/).filter(Boolean).map((w) => DIGIT_WORD[w.toLowerCase()]).join('') : mm);
+}
+const PHONE_FILLER = "(?:[\\s,.;:?-]|\\b(?:uh[- ]?huh|uhuh|mm[- ]?hmm|mhm|uh+|um+|hmm+|okay|ok|yeah|yes|yep|right|sure|alright|all right|got it|let'?s see|and)\\b)+";
+const PHONE_PROMPT_RX = /\b(?:phone number|number for you|good number|what(?:'s| is) (?:a|the|your) (?:good )?number|call (?:me|you|us) back|callback|reach (?:me|you)|your number|my number|best number|cell)\b/i;
+/**
+ * Phone numbers dictated in pieces with acknowledgements in between (area code, then prefix, then last four, with "uh-huh" between).
+ * Joins 3-3-4 digit groups separated only by fillers/punctuation. Never adds, drops or changes digits.
+ */
+export function extractSplitPhones(raw) {
+  const text = digitsFromWords(normalizeSpokenDigits(String(raw || '')));
+  const rx = new RegExp('(?<![\\d-])(\\d{3})(' + PHONE_FILLER + ')(\\d{3})(' + PHONE_FILLER + ')(\\d{4})(?!\\d)', 'gi');
+  const found = [];
+  let m;
+  while ((m = rx.exec(text))) {
+    const fillerish = (g) => /[a-z]/i.test(g);
+    const before = text.slice(Math.max(0, m.index - 120), m.index);
+    if (!fillerish(m[2]) && !fillerish(m[4]) && !PHONE_PROMPT_RX.test(before)) continue; // plain "area. prefix. line" groups need a prompt nearby
+    if (/^[01]/.test(m[1])) continue;
+    found.push({ number: m[1] + '-' + m[3] + '-' + m[5], digits: m[1] + m[3] + m[5], ext: '', label: '', index: m.index, split: true });
+  }
+  // Prompt followed by digit groups that don't add up to 10 digits: flag, never guess.
+  const partial = [];
+  if (!found.length) {
+    const pr = new RegExp(PHONE_PROMPT_RX.source, 'gi');
+    while ((m = pr.exec(text))) {
+      const win = text.slice(m.index + m[0].length, m.index + m[0].length + 120);
+      const groups = win.match(/\d+/g) || [];
+      const digits = groups.join('');
+      if (groups.length >= 2 && digits.length >= 6 && digits.length !== 10 && !(digits.length === 11 && digits[0] === '1')) { partial.push({ heard: groups.join(' '), digits }); break; }
+    }
+  }
+  return { found, partial, text };
+}
+
 /** Digit runs that sound like a callback number but aren't a full 10-digit number (Whisper dropped/added a digit). */
 export function extractPartialPhones(raw, full = []) {
   const text = normalizeSpokenDigits(raw);
@@ -261,7 +333,7 @@ export function extractPeopleAndBusiness(parsed) {
   if (!primary && labeled.length) primary = labeled[0];
   if (!primary) {
     for (const s of sentences) {
-      const m = s.text.match(new RegExp("^(?:all right|alright|hey|hi|hello|okay|ok|so|yeah|thanks|thank you)[, ]+(" + NAME_TOKEN + ")\\s*[,.!?]", 'i'));
+      const m = s.text.match(new RegExp("^(?:all right|alright|hey|hi|hello|okay|ok|so|yeah|thanks|thank you|good morning|good afternoon|good evening)[, ]+(" + NAME_TOKEN + ")\\s*[,.!?]", 'i'));
       if (m && isName(m[1]) && !OFFICE_NAMES.includes(m[1].toLowerCase())) { primary = m[1]; break; }
     }
   }
@@ -269,7 +341,7 @@ export function extractPeopleAndBusiness(parsed) {
 
   // Names Carson says when greeting or signing off ("Alright, <name>", "You bet, <name>", "See you tomorrow, <name>").
   if (!primary) {
-    const addrRx = new RegExp("\\b(?:you betcha|you bet|thanks|thank you|see you(?: tomorrow| later| then)?|see ya|bye(?:[- ]bye)?|goodbye|take care|appreciate it|all right|alright|hey|hi|hello|okay|ok|sounds good)[,!]?\\s+(" + NAME_TOKEN + ")(?=\\s*[,.!?]|\\s*$)", 'gi');
+    const addrRx = new RegExp("\\b(?:you betcha|you bet|thanks|thank you|good morning|good afternoon|good evening|see you(?: tomorrow| later| then)?|see ya|bye(?:[- ]bye)?|goodbye|take care|appreciate it|all right|alright|hey|hi|hello|okay|ok|sounds good)[,!]?\\s+(" + NAME_TOKEN + ")(?=\\s*[,.!?]|\\s*$)", 'gi');
     for (const s of sentences) {
       let m;
       addrRx.lastIndex = 0;
@@ -281,6 +353,26 @@ export function extractPeopleAndBusiness(parsed) {
         break;
       }
       if (primary) break;
+    }
+  }
+
+
+  // Business named as the place to go ("I'll get to the <business>", "headed over to <business>", "over at X").
+  if (!business) {
+    const goRx = new RegExp("\\b(?:get to|getting to|go to|going to|headed (?:to|over to|out to)|heading (?:to|over to|out to)|make it (?:to|up to|out to)|stop by|swing by|over at|out at|down at)\\s+(?:the[\\s,]+)?(?:(?:uh|um)[\\s,]+)?" + BIZ_CAPTURE, 'g');
+    for (const s of sentences) {
+      let m;
+      goRx.lastIndex = 0;
+      while ((m = goRx.exec(s.text))) {
+        const cand = trimBiz(m[1]);
+        const words = cand.split(/\s+/);
+        if (!cand || /^(?:Pebble Beach|Commercial)/i.test(cand) || CITIES.includes(cand)) continue;
+        if (!looksBusiness(cand)) continue;
+        if (words.every((w) => !/^[A-Z]/.test(w))) continue;
+        tryBiz(cand, s.text.slice(m.index + m[0].length));
+        if (business) break;
+      }
+      if (business) break;
     }
   }
 
@@ -318,12 +410,58 @@ function rewriteIssue(t) {
   return cap(s.replace(/\s{2,}/g, ' ').trim());
 }
 export function scoreSentence(t0) {
-  const t = t0.replace(/\b(?:not a problem|no problem)\b/gi, '');
+  const t = t0.replace(/\b(?:not a problem|no problem)\b/gi, '')
+    .replace(/\b(?:go|going|goes|went|headed|heading|head|driving|drive|drove|come|coming|came)\s+down\s+(?:to|there|here)\b/gi, 'travel')
+    .replace(/\b(?:go|going|goes|went|headed|heading|come|coming)\s+down\b(?=\s+(?:to|there)\b)/gi, 'travel');
   const eq = hasAny(t, EQUIPMENT);
   const pr = hasAny(t, PROBLEMS);
   const sv = hasAny(t, SERVICE_VERBS);
   const score = eq.length * 3 + pr.length * 2 + sv.length * 1.5;
   return { score, eq, pr, sv };
+}
+
+
+const EQUIP_PHRASE_RX = /\b(?:(?:walk[- ]in|reach[- ]in|bar|beer|wine|prep|keg|display|beverage)\s+)?(?:cooler|coolers|freezer|freezers|refrigerator|fridge)|condensing unit|condenser(?: fan)?|compressor|ice machine|ice maker|dish\s?machine|dishwasher|soda fountain|walk[- ]in|reach[- ]in|evaporator|fan motor|a\/c|air conditioner|exhaust fan|oven|fryer/i;
+function symptomPhrases(t) {
+  const out = [];
+  const add = (x) => { if (!out.some((y) => y.includes(x) || x.includes(y))) out.push(x); };
+  const rules = [
+    [/\brunning(?:,? like,?)? (?:really |very )?hard\b/i, 'running hard'],
+    [/\b(?:hitting|banging|knocking)\b/i, 'sounds like something is hitting inside'],
+    [/\b(?:frozen up|froze up|freezing up)\b/i, 'possibly frozen up'],
+    [/\b(?:iced up|icing up|iced over)\b/i, 'iced up'],
+    [/\b(?:feels?|feels like|getting)(?:,? like)? warm\b|\bwarm\b/i, 'warm'],
+    [/\bnot cooling\b|\bnot cold\b|\bwon'?t cool\b|\bisn'?t cooling\b/i, 'not cooling'],
+    [/\bleak\w*\b/i, 'leaking'],
+    [/\b(?:down|went down|gone down)\s+(?:since\s+)?last night\b/i, 'down since last night'],
+    [/\b(?:went down|is down|are down|was down|were down)\b|(?<!go )(?<!going )(?<!goes )(?<!to )\bdown\b(?!\s+(?:to|there|here)\b)/i, 'down'],
+    [/\b(?:tripping|tripped|breaker)\b/i, 'tripping'],
+    [/\bwon'?t start\b|\bnot starting\b/i, "won't start"],
+    [/\bnot working\b|\bdoesn'?t work\b|\bisn'?t working\b/i, 'not working'],
+    [/\bnot running\b/i, 'not running'],
+    [/\b(?:noise|noisy|loud|rattling|grinding|buzzing|squeal\w*)\b/i, 'making noise'],
+    [/\bon the fritz\b/i, 'on the fritz'],
+    [/\bnot holding\b|\bwon'?t hold\b/i, 'not holding temperature'],
+  ];
+  for (const [rx, label] of rules) if (rx.test(t)) add(label);
+  // "down since last night" supersedes bare "down"
+  if (out.includes('down since last night')) { const i = out.indexOf('down'); if (i >= 0) out.splice(i, 1); }
+  return out;
+}
+function equipmentPhrase(t) {
+  const m = t.match(EQUIP_PHRASE_RX);
+  if (!m) return '';
+  let eq = m[0].toLowerCase().replace(/\s+/g, ' ');
+  // include a preceding location/qualifier like "freezer condensing unit"
+  const idx = m.index;
+  const pre = t.slice(Math.max(0, idx - 30), idx).match(/\b(freezer|cooler|walk[- ]in|reach[- ]in)\s+$/i);
+  if (pre && !eq.startsWith(pre[1].toLowerCase())) eq = pre[1].toLowerCase() + ' ' + eq;
+  if (/coolers$/.test(eq) === false && /\bcoolers\b/i.test(t) && /cooler$/.test(eq)) eq += 's';
+  return eq;
+}
+function locationPhrase(t) {
+  if (/\b(?:up )?on the roof\b|\brooftop\b/i.test(t)) return 'on the roof';
+  return '';
 }
 
 function resolveRelative(phrase, callDate) {
@@ -428,11 +566,13 @@ export function parseLocalDate(s) {
  */
 export function extractServiceNote(transcript, opts = {}) {
   const parsed = parseTranscript(transcript);
-  const { sentences } = parsed;
+  const sentences = splitRunOns(parsed.sentences);
   const callDate = opts.callDate ? parseLocalDate(opts.callDate) : null;
   const { business, primary, mentions } = extractPeopleAndBusiness(parsed);
 
   const spoken = extractPhones(parsed.text);
+  const split = extractSplitPhones(parsed.text);
+  for (const p of split.found) if (!spoken.some((x) => x.digits === p.digits)) spoken.push(p);
   const provided = normalizeProvidedPhone(opts.providedPhone);
   const phones = [];
   if (provided) phones.push(provided);
@@ -458,7 +598,9 @@ export function extractServiceNote(transcript, opts = {}) {
   // Issue
   const scored = sentences.map((s, i) => ({ ...s, i, ...scoreSentence(s.text) })).filter((s) => !s.self && s.score > 0);
   // rank: keyword score, minus penalties for return/shipping logistics and long rambling sentences
-  const rank = (s) => s.score - (RETURN_RX.test(s.text) ? 2.5 : 0) - (TICKET_RX.test(s.text) ? 1.5 : 0) - Math.max(0, s.text.length - 140) / 60;
+  const symptomBonus = (t) => Math.min(3, symptomPhrases(t).length) * 2;
+  const rank = (s) => s.score + symptomBonus(s.text) - (RETURN_RX.test(s.text) ? 2.5 : 0) - (TICKET_RX.test(s.text) ? 1.5 : 0) - Math.max(0, s.text.length - 140) / 60
+    - (CARSON_RX.test(s.text) ? 6 : 0) - (OTHER_JOB_RX.test(s.text) ? 4 : 0) - (/\?\s*$/.test(s.text) && !SYMPTOM_RX.test(s.text) ? 2 : 0);
   const order = [...scored].sort((a, b) => rank(b) - rank(a) || a.i - b.i);
   let issue = '';
   const used = new Set();
@@ -480,7 +622,7 @@ export function extractServiceNote(transcript, opts = {}) {
     const top = order[0];
     used.add(top.text);
     const parts = [top];
-    const second = order.find((s) => s !== top && s.score >= 2 && (s.eq.length || s.sv.length || s.pr.some((p) => p !== 'again')) && !/\bmy name\b|\bname is\b/i.test(s.text) && issueText(s).length < 140 && (s.pr.some((p) => !top.pr.includes(p)) || s.eq.some((e) => !top.eq.includes(e)) || s.sv.some((e) => !top.sv.includes(e))) && !RETURN_RX.test(s.text) && !TICKET_RX.test(s.text));
+    const second = order.find((s) => s !== top && !CARSON_RX.test(s.text) && !OTHER_JOB_RX.test(s.text) && s.score >= 2 && (s.eq.length || s.sv.length || s.pr.some((p) => p !== 'again')) && !/\bmy name\b|\bname is\b/i.test(s.text) && issueText(s).length < 140 && (s.pr.some((p) => !top.pr.includes(p)) || s.eq.some((e) => !top.eq.includes(e)) || s.sv.some((e) => !top.sv.includes(e))) && !RETURN_RX.test(s.text) && !TICKET_RX.test(s.text));
     if (second && issueText(top).length < 160) { parts.push(second); used.add(second.text); }
     parts.sort((a, b) => a.i - b.i);
     issue = parts.map(issueText).map((x, k) => (k ? x.charAt(0).toLowerCase() + x.slice(1) : x)).join('; ');
@@ -488,6 +630,36 @@ export function extractServiceNote(transcript, opts = {}) {
   if (!issue) {
     const any = sentences.map((s, i) => ({ ...s, i, ...scoreSentence(s.text) })).filter((s) => s.score > 0).sort((a, b) => b.score - a.score)[0];
     if (any) issue = issueText(any);
+  }
+  // Short summary (equipment + symptom) when the picked issue is a raw run-on quote, or when a customer symptom is clearer than the pick.
+  {
+    const picked = issue;
+    const pickedBad = CARSON_RX.test(picked) || OTHER_JOB_RX.test(picked) || picked.length > 120;
+    const cands = sentences.map((s, i) => ({ ...s, i })).filter((s) => !s.self && !CARSON_RX.test(s.text) && !OTHER_JOB_RX.test(s.text));
+    const symSents = cands.filter((s) => symptomPhrases(s.text).length && !RETURN_RX.test(s.text) && !TICKET_RX.test(s.text));
+    const pickedHasSymptom = symptomPhrases(picked).length > 0;
+    if (symSents.length) {
+      const first = symSents[0];
+      // equipment: from the symptom sentence, else the nearest earlier/later customer sentence naming equipment
+      let eq = equipmentPhrase(first.text);
+      let loc = locationPhrase(first.text);
+      if (!eq || !loc) {
+        for (const s of cands) {
+          if (!eq) { const e = equipmentPhrase(s.text); if (e) eq = e; }
+          if (!loc) loc = locationPhrase(s.text);
+        }
+      }
+      // prefer a more specific equipment phrase ("condensing unit") over a generic one ("freezer") if both are mentioned by the customer
+      const specific = cands.map((s) => equipmentPhrase(s.text)).find((e) => /condensing unit|condenser|compressor|evaporator/.test(e));
+      if (specific && (!eq || /^(?:freezer|cooler|refrigerator|fridge)$/.test(eq))) eq = specific;
+      const syms = [];
+      for (const s of symSents) for (const p of symptomPhrases(s.text)) if (!syms.some((y) => y.includes(p) || p.includes(y))) syms.push(p);
+      if (eq && (pickedBad || !pickedHasSymptom || syms.length >= 2 || /^(?:hey|hi|hello|we have|i have|we've|i've)\b/i.test(picked.trim()) || /\b(?:the|a) the\b|,/.test(picked))) {
+        let sum = cap(eq) + (loc ? ' ' + loc : '') + ' ' + syms.slice(0, 3).join(', ');
+        sum = sum.replace(/\s+/g, ' ').trim();
+        issue = sum;
+      }
+    }
   }
   const roomM = parsed.text.match(/\brooms?\b[\s\S]{0,140}/i);
   if (roomM) {
@@ -545,6 +717,29 @@ export function extractServiceNote(transcript, opts = {}) {
   const concise = summarizeAppointment(sentences, parsed.text, callDate);
   if (concise) timingStr = (urgent && !/^URGENT/.test(concise) ? 'URGENT. ' : '') + concise;
 
+
+  // Same-day visit summary: "Today (Sun Dec 13), OT; ~2 hrs, one call ahead; Carson will call when on the way".
+  if (!concise && /\btoday\b/i.test(parsed.text) && !/\b(?:tomorrow|next day|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday|weekend)\b/i.test(parsed.text.replace(/\btoday\b/gi, ''))) {
+    const T = parsed.text;
+    const parts = [];
+    let day = 'Today';
+    if (callDate) day += ' (' + fmtDate(callDate) + ')';
+    const otAsked = /\b(?:overtime|over time|OT)\b/.test(T);
+    if (otAsked) day += /\b(?:no|not|without)\s+(?:overtime|OT)\b/i.test(T) ? '' : ', OT';
+    parts.push(day);
+    const eta = [];
+    const hrs = T.match(/\b(?:couple|two|2|few|three|3|one|1)\s+(?:of\s+)?hours?\b/i);
+    if (hrs) {
+      const w = hrs[0].toLowerCase();
+      eta.push(/couple|two|2/.test(w) ? '~2 hrs' : /few|three|3/.test(w) ? '~3 hrs' : '~1 hr');
+    }
+    if (/\b(?:one|1|a) call ahead\b|\bcall ahead of you\b/i.test(T)) eta.push('one call ahead');
+    else if (/\b(?:different|another|other) call right now\b|\bheaded to (?:a |an )?(?:different|another|other) call\b|\bfinish(?:ed)? (?:this|my current) call\b/i.test(T)) eta.push('after current call');
+    if (eta.length) parts.push(eta.join(', '));
+    if (/\b(?:give me|call me) a? ?call\b[^.?!]{0,40}\bon (?:your|the) way\b|\bcall (?:me|us)\b[^.?!]{0,30}\bwhen you(?:'re| are) on (?:your|the) way\b/i.test(T)) parts.push('Carson will call when on the way');
+    if (parts.length > 1 || otAsked) timingStr = (urgent ? 'URGENT. ' : '') + parts.join('; ');
+  }
+
   // Notes
   const notes = [];
   const siteRx = new RegExp("\\b(?:at|for|to)\\s+((?:Costco|Safeway|Walmart|Target|Save Mart|Nob Hill|Raley's|Lucky|Smart & Final|Starbucks|McDonald's|Taco Bell|Chipotle|Whole Foods|Trader Joe's|Sprouts|[A-Z][a-z]+)\\s+(?:#|number\\s+|no\\.?\\s*|store\\s+)?(\\d{2,5}))(?:\\s+in\\s+(" + CITIES.map(escRx).join('|') + "))?");
@@ -577,7 +772,9 @@ export function extractServiceNote(transcript, opts = {}) {
     const pick = cb.find((s) => /\d{3}/.test(s.text)) || cb[0];
     let c = cleanSentence(pick.text).replace(/[.!?]+$/, '');
     if (c.length > 160) c = c.slice(0, 157).replace(/\s+\S*$/, '') + '…';
-    notes.push('Callback: ' + c);
+    if (/\bon (?:your|the) way\b/i.test(pick.text)) notes.push('Callback: caller asked Carson to call when on the way');
+    else if (/\b(?:in the morning|tomorrow morning)\b/i.test(pick.text)) notes.push('Callback: caller asked for a call back in the morning');
+    else notes.push('Callback: ' + c);
   } else {
     const carsonCb = sentences.find((s) => s.self && /\b(call (?:you|him|her) back|give you a call|have (?:them|somebody|someone))\b/i.test(s.text));
     if (carsonCb) notes.push('Carson said: ' + cleanSentence(carsonCb.text).replace(/[.!?]+$/, ''));
@@ -589,7 +786,8 @@ export function extractServiceNote(transcript, opts = {}) {
   if (opts.detectedLanguage && opts.translated) notes.push('Translated from ' + opts.detectedLanguage + ' on-device; double-check names and numbers');
   const unclear = parsed.text.match(UNCLEAR_RX);
   if (unclear) notes.push('Unclear: ' + unclear.length + ' part(s) of the audio, see transcript');
-  const partial = phones.length ? [] : extractPartialPhones(parsed.text);
+  let partial = phones.length ? [] : extractPartialPhones(parsed.text);
+  if (!phones.length && !partial.length && split.partial.length) partial = split.partial;
   if (partial.length) notes.push('Callback number was not heard clearly: check the recording');
   else if (!phones.length) notes.push('No callback number given');
   if (!primary) notes.push('No contact name given');
