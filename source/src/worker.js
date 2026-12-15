@@ -14,7 +14,17 @@ const LANG_NAMES = { en: 'English', es: 'Spanish', zh: 'Chinese', yue: 'Cantones
   ka: 'Georgian', mn: 'Mongolian', kk: 'Kazakh', uz: 'Uzbek', jw: 'Javanese', su: 'Sundanese', la: 'Latin', cy: 'Welsh', ga: 'Irish' };
 
 // Phones (Android Chrome) kill a tab that uses too much RAM ("Aw, Snap!"): keep the CPU engine, 2 threads and lighter model files there.
-const IS_MOBILE = /Android|iPhone|iPad|iPod|Mobile/i.test((self.navigator && navigator.userAgent) || '');
+const IS_MOBILE = /Android|iPhone|iPad|iPod|Mobile/i.test((self.navigator && navigator.userAgent) || '')
+  // iPadOS 13+ reports a desktop Mac user agent; a Mac with a touch screen is an iPad.
+  || (!!self.navigator && /Mac/i.test(navigator.platform || navigator.userAgent || '') && (navigator.maxTouchPoints || 0) > 1);
+
+// Safari has DecompressionStream from 16.4. Older iOS gets a clear message instead of a cryptic failure.
+async function gunzip(buf) {
+  if (typeof DecompressionStream === 'function') {
+    return new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+  }
+  throw new Error('This browser is too old to unpack the speech engine. Update iOS / Safari (16.4 or newer) and try again.');
+}
 
 let lastThreads = 0;
 let pipe = null;
@@ -48,7 +58,7 @@ async function load({ model: modelKey, engine, ortBase, threads, sess }) {
       let buf = await res.arrayBuffer();
       const head = new Uint8Array(buf, 0, 2);
       if (head[0] === 0x1f && head[1] === 0x8b) { // still gzipped (a host that already unpacked it would send raw wasm)
-        buf = await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+        buf = await gunzip(buf);
       }
       env.backends.onnx.wasm.wasmBinary = buf;
     }
@@ -180,6 +190,9 @@ self.addEventListener('message', async (ev) => {
       await transcribe(msg);
     }
   } catch (e) {
-    post('error', { message: (e && e.message) || String(e) });
+    const name = (e && e.name) || '';
+    const raw = (e && e.message) || String(e);
+    const quota = name === 'QuotaExceededError' || /quota/i.test(raw);
+    post('error', { message: quota ? 'This phone is out of storage space for the Whisper model. Free up space (or tap Clear cached models in Transcription settings), then try again.' : raw });
   }
 });

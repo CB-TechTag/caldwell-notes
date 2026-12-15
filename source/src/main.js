@@ -1,6 +1,7 @@
 import './styles.css';
 import { extractServiceNote, toMarkdown, toPlainText, collapseRepeats } from './formatter.js';
-import { decodeAudioFile } from './audio.js';
+import { decodeAudioFile, unlockAudio } from './audio.js';
+import { detectIOS } from './platform.js';
 
 const $ = (id) => document.getElementById(id);
 const LS_SETTINGS = 'caldwell.settings.v1';
@@ -14,7 +15,11 @@ let current = null; // { fields, meta }
 let lastSource = { language: null, translated: false };
 const DEFAULT_MODEL = 'onnx-community/whisper-small#q4-q8'; // ~1.5 GB renderer RAM: below what Android Chrome tolerated for Base
 const LIGHT_MODEL = 'onnx-community/whisper-base#q4-q8'; // ~0.9 GB
-const settings = Object.assign({ model: DEFAULT_MODEL, mode: 'auto', engine: 'auto' }, JSON.parse(localStorage.getItem(LS_SETTINGS) || '{}'));
+// iPhone/iPad (Safari and the home-screen app) have a tighter memory limit than Android Chrome, and Safari gives no memory reading.
+// Start iOS on the Light model; "Small, phone-safe" stays selectable in Settings.
+const IOS = detectIOS();
+const PLATFORM_DEFAULT = IOS ? LIGHT_MODEL : DEFAULT_MODEL;
+const settings = Object.assign({ model: PLATFORM_DEFAULT, mode: 'auto', engine: 'auto' }, JSON.parse(localStorage.getItem(LS_SETTINGS) || '{}'));
 // v3 (Dec 2026): the full-precision Small (and the older Base) used 1.8-2.4 GB of RAM and crashed Android Chrome ("Aw, Snap!").
 // Move everyone who was auto-bumped to those onto the phone-safe default, once. Users can still pick Small HQ afterwards.
 let startupNotice = '';
@@ -22,6 +27,13 @@ if (!settings.v3) {
   if (settings.model === 'onnx-community/whisper-small' || settings.model === 'onnx-community/whisper-base') settings.model = DEFAULT_MODEL;
   if (settings.engine === 'webgpu') settings.engine = 'auto';
   settings.v2 = 1; settings.v3 = 1;
+  localStorage.setItem(LS_SETTINGS, JSON.stringify(settings));
+}
+// iOS one-time move (Dec 2026): iPhones/iPads that already have a Small model saved are moved to Light, unless the user picked the model themselves.
+// Runs after the v3 migration so an old full-precision Small ends up on Light too. A later manual choice is remembered (modelManual) and kept.
+if (IOS && !settings.ios1) {
+  if (!settings.modelManual && (settings.model === DEFAULT_MODEL || settings.model === 'onnx-community/whisper-small')) settings.model = LIGHT_MODEL;
+  settings.ios1 = 1;
   localStorage.setItem(LS_SETTINGS, JSON.stringify(settings));
 }
 // Crash recovery: if the last transcription never finished (the tab was killed for low memory), step down to a lighter model.
@@ -38,7 +50,9 @@ if (wasInflight) {
 }
 const markInflight = () => localStorage.setItem(LS_INFLIGHT, settings.model);
 const clearInflight = () => localStorage.removeItem(LS_INFLIGHT);
-window.addEventListener('pagehide', clearInflight); // a normal close/refresh is not a crash
+// A normal close/refresh is not a crash. iOS Safari also fires pagehide when it discards or reloads a tab it killed for memory,
+// so on iOS the flag is kept and the next launch steps down (a manual refresh mid-transcription steps down too, which is harmless).
+if (!IOS) window.addEventListener('pagehide', clearInflight);
 
 function todayISO(d = new Date()) {
   const z = (n) => String(n).padStart(2, '0');
@@ -47,6 +61,15 @@ function todayISO(d = new Date()) {
 function toast(msg) {
   const t = $('toast'); t.textContent = msg; t.classList.remove('hidden');
   clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.add('hidden'), 1800);
+}
+function isQuotaError(e) {
+  const name = (e && e.name) || '';
+  const msg = String((e && e.message) || e || '');
+  return name === 'QuotaExceededError' || /quota|storage is full|not enough storage/i.test(msg);
+}
+function friendlyError(e) {
+  if (isQuotaError(e)) return 'This phone is out of storage space for the Whisper model. Free up space (or tap "Clear cached models" in Transcription settings), then try again. The note can still be made by pasting a transcript.';
+  return (e && e.message) || String(e);
 }
 function showError(msg) { $('error-text').textContent = msg; $('error-card').classList.toggle('hidden', !msg); }
 function setStatus(text, { pct = null, meta = null, done = false } = {}) {
@@ -67,9 +90,17 @@ document.querySelectorAll('.tab').forEach((b) => b.addEventListener('click', () 
 // ---------- Settings ----------
 for (const k of ['model', 'mode', 'engine']) {
   $(k).value = settings[k];
-  $(k).addEventListener('change', () => { settings[k] = $(k).value; localStorage.setItem(LS_SETTINGS, JSON.stringify(settings)); refreshModelPill(); });
+  $(k).addEventListener('change', () => { settings[k] = $(k).value; if (k === 'model') settings.modelManual = 1; localStorage.setItem(LS_SETTINGS, JSON.stringify(settings)); refreshModelPill(); });
 }
 $('call-date').value = todayISO();
+if (IOS) {
+  const smallOpt = $('model').querySelector('option[value="onnx-community/whisper-small#q4-q8"]');
+  if (smallOpt) smallOpt.textContent = 'Small, phone-safe: most accurate, ~215 MB, ~1.5 GB RAM (may crash on older iPhones)';
+  const lightOpt = $('model').querySelector('option[value="onnx-community/whisper-base#q4-q8"]');
+  if (lightOpt) lightOpt.textContent = 'Light: fastest, ~75 MB, ~0.9 GB RAM (recommended on iPhone; misses more names & numbers)';
+}
+// Safari starts audio suspended until a tap; unlock it on the first user gesture so decoding recordings works.
+for (const ev of ['pointerdown', 'touchend', 'click', 'keydown']) window.addEventListener(ev, () => unlockAudio(), { passive: true, capture: true });
 
 // ---------- Worker ----------
 function getWorker() {
@@ -116,7 +147,7 @@ function finishBusy() { busy = false; document.querySelectorAll('#paste-go,#prel
 $('preload').addEventListener('click', async () => {
   if (busy) return;
   startBusy(); setStatus('Preparing model…', { pct: 0 });
-  try { await callWorker('load', {}); } catch (e) { finishBusy(); showError('Model load failed: ' + e.message); }
+  try { await callWorker('load', {}); } catch (e) { finishBusy(); showError('Model load failed: ' + friendlyError(e)); }
 });
 
 $('clear-models').addEventListener('click', async () => {
@@ -152,7 +183,7 @@ async function processAudio(fileOrBlob, label) {
     lastSource = { language: res.language && res.language.name, translated: res.translated };
     buildNote(collapseRepeats(res.text || ''), { source: label, audioSeconds: duration, language: res.language && res.language.name, translated: res.translated, model: settings.model.split('/').pop(), device: res.device });
   } catch (e) {
-    showError(e.message || String(e));
+    showError(friendlyError(e));
     setStatus('Stopped', { done: true });
   } finally {
     finishBusy();

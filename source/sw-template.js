@@ -18,7 +18,11 @@ function withIsolation(res) {
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(SHELL);
-    await cache.addAll(PRECACHE.map((p) => new Request(new URL(p, self.registration.scope), { cache: 'reload' })));
+    try {
+      await cache.addAll(PRECACHE.map((p) => new Request(new URL(p, self.registration.scope), { cache: 'reload' })));
+    } catch (e) {
+      // Storage full (Safari quota): still activate so the app works online; offline just will not be ready yet.
+    }
     await self.skipWaiting();
   })());
 });

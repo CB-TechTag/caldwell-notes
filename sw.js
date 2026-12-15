@@ -1,6 +1,6 @@
 /* Caldwell Notes service worker — generated at build time from sw-template.js */
-const VERSION = 'dc02a47db752';
-const PRECACHE = ["./","./.nojekyll","./_headers","./assets/BenzAMRRecorder-CrjV13GV.js","./assets/index-B4ufTzYB.css","./assets/index-C9fLNprt.js","./assets/worker-etpMctrr.js","./icons/apple-touch-icon.png","./icons/favicon-32.png","./icons/icon-192.png","./icons/icon-512.png","./icons/icon-maskable-512.png","./icons/icon.svg","./index.html","./manifest.webmanifest","./ort/ort-wasm-simd-threaded.jsep.mjs","./ort/ort-wasm-simd-threaded.jsep.wasm.bin"];
+const VERSION = '682be7912189';
+const PRECACHE = ["./","./.nojekyll","./_headers","./assets/BenzAMRRecorder-CrjV13GV.js","./assets/index-B4ufTzYB.css","./assets/index-CEoG91ow.js","./assets/worker-CYOJaaO2.js","./icons/apple-touch-icon.png","./icons/favicon-32.png","./icons/icon-192.png","./icons/icon-512.png","./icons/icon-maskable-512.png","./icons/icon.svg","./index.html","./manifest.webmanifest","./ort/ort-wasm-simd-threaded.jsep.mjs","./ort/ort-wasm-simd-threaded.jsep.wasm.bin"];
 const SHELL = 'caldwell-shell-' + VERSION;
 const RUNTIME = 'caldwell-runtime-v1';
 const MODEL_HOSTS = /(^|\.)huggingface\.co$|(^|\.)hf\.co$|^cdn\.jsdelivr\.net$/;
@@ -18,7 +18,11 @@ function withIsolation(res) {
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(SHELL);
-    await cache.addAll(PRECACHE.map((p) => new Request(new URL(p, self.registration.scope), { cache: 'reload' })));
+    try {
+      await cache.addAll(PRECACHE.map((p) => new Request(new URL(p, self.registration.scope), { cache: 'reload' })));
+    } catch (e) {
+      // Storage full (Safari quota): still activate so the app works online; offline just will not be ready yet.
+    }
     await self.skipWaiting();
   })());
 });
